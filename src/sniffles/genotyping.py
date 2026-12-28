@@ -32,22 +32,21 @@ class UnknownGenotypeError(Exception):
     """
 
 
-def binomial_probability(k, n, p):
-    try:
-        # Binomial coef cancels out for likelihood ratios
-        return (p ** k) * ((1.0 - p) ** (n - k))
-    except OverflowError:
-        return 1.0
+def binomial_log_likelihood(k, n, p):
+    """
+    Log10 likelihood of k supporting reads out of n. Stays in log space, as e.g. 0.05 ** 250 is too small for a float.
+    """
+    if (k > 0 and p <= 0.0) or (k < n and p >= 1.0):
+        return -math.inf
+    # Binomial coef cancels out for likelihood ratios
+    return (k * math.log10(p) if k > 0 else 0.0) + ((n - k) * math.log10(1.0 - p) if k < n else 0.0)
 
 
-def likelihood_ratio(q1, q2):
-    if q1 / q2 > 0:
-        try:
-            return math.log(q1 / q2, 10)
-        except ValueError:
-            return 0
-    else:
-        return 0
+def phred_ratio(log_q1, log_q2):
+    """
+    Phred-scaled ratio of two log10 likelihoods with log_q1 >= log_q2, capped at 60
+    """
+    return int(min(60, 10 * (log_q1 - log_q2)))
 
 
 class UnknownGenotype:
@@ -165,18 +164,15 @@ class Genotyper:
 
         genotype_likelihoods = []
         for gt, p in genotype_p:
-            q = binomial_probability(normalized_support, normalized_coverage, p)
+            q = binomial_log_likelihood(normalized_support, normalized_coverage, p)
             genotype_likelihoods.append((gt, q))
         genotype_likelihoods.sort(key=lambda k: k[1], reverse=True)
 
-        sum_likelihoods = sum(q for gt, q in genotype_likelihoods)
-        normalized_likelihoods = [(gt, (q / sum_likelihoods)) for gt, q in genotype_likelihoods]
-
-        gt1, q1 = normalized_likelihoods[0]
-        gt2, q2 = normalized_likelihoods[1]
-        qz = [q for gt, q in normalized_likelihoods if gt == (0, 0)][0]
-        genotype_z_score = min(60, int((-10) * likelihood_ratio(qz, q1)))
-        genotype_quality = min(60, int((-10) * likelihood_ratio(q2, q1)))
+        gt1, q1 = genotype_likelihoods[0]
+        gt2, q2 = genotype_likelihoods[1]
+        qz = [q for gt, q in genotype_likelihoods if gt == (0, 0)][0]
+        genotype_z_score = phred_ratio(q1, qz)
+        genotype_quality = phred_ratio(q1, q2)
         update_this_dup = "DUP" == svcall.svtype and af >= self.config.dev_min_dup_vaf
 
         if svcall.filter == "PASS" and self._filter_by_z_score(genotype_z_score):
